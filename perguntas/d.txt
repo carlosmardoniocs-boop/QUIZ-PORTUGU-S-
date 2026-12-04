@@ -1,0 +1,6 @@
+Qual estado é conhecido por BH?
+Brasília
+Rio de Janeiro
+São Paulo
+Belo Horizonte
+correta: 3
