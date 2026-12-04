@@ -1,0 +1,6 @@
+Qual é a cidade mais populosa do Brasil?
+Brasília
+Rio de Janeiro
+São Paulo
+Belo Horizonte
+correta: 2
