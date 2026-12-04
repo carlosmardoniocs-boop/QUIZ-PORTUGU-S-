@@ -1,0 +1,6 @@
+Qual é a cor das folhas?
+Azul
+Verde
+Vermelho
+Amarelo
+correta: 1
