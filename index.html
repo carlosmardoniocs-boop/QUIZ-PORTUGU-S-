@@ -19,18 +19,18 @@
       touch-action: none;
     }
 
-    #game-container {
-      position: fixed; inset: 0; overflow: hidden;
-      display: flex; align-items: center; justify-content: center;
-    }
+#game-container {
+  position: fixed; inset: 0; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
 
-    /* Canvas mantém proporção 16:9 e nunca deforma */
-    canvas {
-      display: block;
-      background: #2d5a2d;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
-    }
+/* Canvas preenche a tela toda; aspect-ratio é gerenciado no JS */
+canvas {
+  display: block;
+  background: #2d5a2d;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
 
     /* HUD */
     #hud {
