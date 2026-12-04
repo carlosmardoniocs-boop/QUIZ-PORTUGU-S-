@@ -19,6 +19,84 @@
       touch-action: none;
     }
 
+    #quiz {
+      position: absolute; inset: 0;
+      background: rgba(0,0,0,0.75);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 40;
+      padding: 16px;
+    }
+
+    .quiz-card {
+      background: #fff;
+      border-radius: 16px;
+      padding: 20px;
+      max-width: 520px;
+      width: 100%;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.4);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+
+    .quiz-titulo {
+      font-size: 17px;
+      font-weight: 700;
+      color: #111;
+      line-height: 1.3;
+    }
+
+    .quiz-alternativas {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .quiz-btn {
+      text-align: left;
+      padding: 14px 16px;
+      border: 2px solid #ddd;
+      border-radius: 10px;
+      background: #f8f8f8;
+      font-size: 15px;
+      color: #111;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      line-height: 1.35;
+    }
+
+    .quiz-btn:hover:not(:disabled) { background: #eef; border-color: #88f; }
+    .quiz-btn:disabled { cursor: default; opacity: 0.85; }
+
+    .quiz-btn.correta { background: #c8f5c8; border-color: #2a2; }
+    .quiz-btn.errada  { background: #f8c8c8; border-color: #c22; }
+
+    .quiz-letra {
+      display: inline-block;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #4477dd;
+      color: #fff;
+      font-size: 12px;
+      font-weight: bold;
+      text-align: center;
+      line-height: 22px;
+      margin-right: 8px;
+      vertical-align: middle;
+    }
+
+    .quiz-feedback {
+      font-size: 16px;
+      font-weight: bold;
+      text-align: center;
+      color: #444;
+    }
+
 #game-container {
   position: fixed; inset: 0; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
@@ -131,6 +209,7 @@ canvas {
     <div id="fade"></div>
     <div id="loading">Carregando mapa…</div>
   </div>
+  <div id="quiz" style="display:none;"></div>
   <script src="js/main.js"></script>
 </body>
 </html>
