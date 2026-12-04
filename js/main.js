@@ -1,5 +1,5 @@
 // ============================================================
-// Criaturas do Sertão — layout correto + portais entre mapas
+// Criaturas do Sertão — portais com retorno, spawn correto
 // ============================================================
 
 const TILE = 40;
@@ -22,7 +22,9 @@ const loading = document.getElementById('loading');
 const fade    = document.getElementById('fade');
 const btnAcao = document.getElementById('btn-acao');
 
-// ---------- Estado ----------
+// Letras que NÃO são portais (T = teleporte final, U–Z = NPCs)
+const NAO_PORTAIS = new Set(['P', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']);
+
 const estado = {
   mapa: [],
   nomeMapa: 'mapa_principal',
@@ -33,18 +35,18 @@ const estado = {
   larguraView: 640,
   alturaView: 360,
   emTransicao: false,
-  ultimaLetraPortal: '',   // evita re-disparar ao pisar no mesmo portal
+  ultimaLetraPortal: '',
+  pilhaRetorno: [],   // [{ mapa, x, y }] — para voltar ao ponto exato
 };
 
 // ============================================================
-// Redimensionamento — trava proporção 16:9
+// Redimensionamento — proporção 16:9 travada
 // ============================================================
 function redimensionarCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const winW = window.innerWidth;
   const winH = window.innerHeight;
 
-  // Ajusta canvas à maior caixa 16:9 que cabe na tela
   let w = winW, h = winW / PROPORCAO;
   if (h > winH) { h = winH; w = winH * PROPORCAO; }
 
@@ -63,7 +65,7 @@ window.addEventListener('resize', redimensionarCanvas);
 window.addEventListener('orientationchange', () => setTimeout(redimensionarCanvas, 150));
 
 // ============================================================
-// Carregar mapa
+// Carregar mapa — sem mover o personagem ainda
 // ============================================================
 async function carregarMapa(nome) {
   const url = `mapas/${nome}.txt`;
@@ -73,37 +75,59 @@ async function carregarMapa(nome) {
   const linhas = texto.split('\n').map(l => l.replace(/\r$/, '')).filter(l => l.length > 0);
   estado.mapa = linhas.map(l => l.split(''));
   estado.nomeMapa = nome;
+  estado.carregado = true;
+}
 
-  // Spawn: procura @ ; se não achar, usa a letra do mapa (ex.: mapa_A → 'A')
-  let achouSpawn = false;
+// ============================================================
+// Encontra o @ (spawn global). Só usado no primeiro carregamento.
+// ============================================================
+function encontrarArroba() {
   for (let lin = 0; lin < estado.mapa.length; lin++) {
     for (let col = 0; col < estado.mapa[lin].length; col++) {
       if (estado.mapa[lin][col] === '@') {
-        estado.personagem.x = col * TILE;
-        estado.personagem.y = lin * TILE;
         estado.mapa[lin][col] = '.';
-        achouSpawn = true;
-        break;
+        return { lin, col };
       }
     }
-    if (achouSpawn) break;
   }
+  return null;
+}
 
-  // Se mapa começa com "mapa_X", reposiciona sobre o X correspondente
-  if (!achouSpawn && nome.startsWith('mapa_')) {
-    const letra = nome.replace('mapa_', '');
-    for (let lin = 0; lin < estado.mapa.length; lin++) {
-      for (let col = 0; col < estado.mapa[lin].length; col++) {
-        if (estado.mapa[lin][col] === letra) {
-          estado.personagem.x = col * TILE;
-          estado.personagem.y = lin * TILE;
-          break;
+// ============================================================
+// Encontra a letra do portal e devolve a posição onde o
+// personagem deve nascer — uma célula ANTES do portal,
+// olhando "para dentro" do mapa (não colado na borda).
+// ============================================================
+function posicaoSpawnPortal(letra) {
+  // Encontra todas as ocorrências da letra
+  for (let lin = 0; lin < estado.mapa.length; lin++) {
+    for (let col = 0; col < estado.mapa[lin].length; col++) {
+      if (estado.mapa[lin][col] === letra) {
+        // Tenta spawn em cada direção; prioriza a direção onde há
+        // mais espaço livre adjacente (pra ver o mapa, não a borda).
+        const direcoes = [
+          { dl: -1, dc: 0 },  // acima
+          { dl: 1,  dc: 0 },  // abaixo
+          { dl: 0,  dc: -1 }, // esquerda
+          { dl: 0,  dc: 1 },  // direita
+        ];
+        for (const d of direcoes) {
+          const nl = lin + d.dl;
+          const nc = col + d.dc;
+          if (nl < 0 || nl >= estado.mapa.length) continue;
+          if (nc < 0 || nc >= estado.mapa[nl].length) continue;
+          const bloco = estado.mapa[nl][nc];
+          // Só aceita chão livre
+          if (bloco === '.' || bloco === 'P' || bloco === '@') {
+            return { lin: nl, col: nc };
+          }
         }
+        // Fallback: nasce em cima da letra mesmo
+        return { lin, col };
       }
     }
   }
-
-  estado.carregado = true;
+  return null;
 }
 
 // ============================================================
@@ -127,9 +151,6 @@ function colideComParede(px, py) {
   return false;
 }
 
-// ============================================================
-// Posição atual do personagem em coordenadas de tile
-// ============================================================
 function tileAtual() {
   return {
     col: Math.floor((estado.personagem.x + TILE / 2) / TILE),
@@ -138,9 +159,9 @@ function tileAtual() {
 }
 
 // ============================================================
-// Transição de mapa com fade
+// Transição de mapa
 // ============================================================
-async function trocarMapa(nomeDestino) {
+async function trocarMapa(nomeDestino, posSpawn) {
   if (estado.emTransicao) return;
   estado.emTransicao = true;
 
@@ -149,8 +170,19 @@ async function trocarMapa(nomeDestino) {
 
   try {
     await carregarMapa(nomeDestino);
-    // Se o mapa destino for mapa_X, procura a letra X pra spawnar perto dela
-    // (já tratado em carregarMapa)
+
+    if (posSpawn) {
+      estado.personagem.x = posSpawn.col * TILE;
+      estado.personagem.y = posSpawn.lin * TILE;
+    }
+
+    // Evita que o portal de destino dispare no mesmo frame
+    const { lin, col } = tileAtual();
+    const letraNoDestino = estado.mapa[lin]?.[col];
+    estado.ultimaLetraPortal = (letraNoDestino && /[A-Z]/.test(letraNoDestino))
+      ? letraNoDestino
+      : '';
+
   } catch (e) {
     console.error('Falha ao trocar mapa:', e);
   }
@@ -158,6 +190,61 @@ async function trocarMapa(nomeDestino) {
   await new Promise(r => setTimeout(r, 120));
   fade.classList.remove('ativo');
   estado.emTransicao = false;
+}
+
+// ============================================================
+// Entrar em portal X
+// ============================================================
+async function entrarPortal(letra) {
+  // 1) Salva a posição atual no mapa atual (ponto de retorno)
+  const retorno = {
+    mapa: estado.nomeMapa,
+    x: estado.personagem.x,
+    y: estado.personagem.y,
+  };
+
+  const destino = `mapa_${letra}`;
+
+  // 2) Carrega o mapa destino "offline" pra descobrir o spawn
+  //    (sem trocar o estado ainda — senão perdemos o retorno)
+  const mapaAnterior = estado.mapa;
+  const nomeAnterior = estado.nomeMapa;
+
+  try {
+    await carregarMapa(destino);
+    const spawn = posicaoSpawnPortal(letra);
+
+    if (spawn) {
+      estado.pilhaRetorno.push(retorno);
+      await trocarMapa(destino, spawn);
+    } else {
+      // Não achou a letra no mapa destino → desfaz
+      estado.mapa = mapaAnterior;
+      estado.nomeMapa = nomeAnterior;
+      console.warn(`Portal ${letra}: mapa ${destino}.txt não tem a letra ${letra}`);
+    }
+  } catch (e) {
+    estado.mapa = mapaAnterior;
+    estado.nomeMapa = nomeAnterior;
+    console.error(e);
+  }
+}
+
+// ============================================================
+// Sair do portal — volta para o ponto exato de onde entrou
+// ============================================================
+async function sairPortal() {
+  if (estado.pilhaRetorno.length === 0) return;
+
+  const retorno = estado.pilhaRetorno.pop();
+  await trocarMapa(retorno.mapa, {
+    col: Math.floor(retorno.x / TILE),
+    lin: Math.floor(retorno.y / TILE),
+  });
+
+  // Reposiciona em pixels (trocarMapa só recebe tile inteiro)
+  estado.personagem.x = retorno.x;
+  estado.personagem.y = retorno.y;
 }
 
 // ============================================================
@@ -183,23 +270,24 @@ function atualizar() {
 
   // ---------- Portais ----------
   const { lin, col } = tileAtual();
-  if (lin >= 0 && lin < estado.mapa.length && col >= 0 && col < estado.mapa[lin].length) {
-    const letra = estado.mapa[lin][col];
-    if (/[A-Z]/.test(letra) && letra !== 'P' && letra !== 'U' && letra !== 'V'
-        && letra !== 'W' && letra !== 'X' && letra !== 'Y' && letra !== 'Z'
-        && letra !== 'T') {
-      if (letra !== estado.ultimaLetraPortal) {
-        estado.ultimaLetraPortal = letra;
-        // Se estamos no mapa_principal, vai para mapa_<letra>.
-        // Se já estamos no mapa_<letra> e pisamos na MESMA letra, volta pro principal.
-        const destino = (estado.nomeMapa === `mapa_${letra}`)
-          ? 'mapa_principal'
-          : `mapa_${letra}`;
-        trocarMapa(destino);
+  if (lin < 0 || lin >= estado.mapa.length) return;
+  if (col < 0 || col >= estado.mapa[lin].length) return;
+
+  const letra = estado.mapa[lin][col];
+
+  if (/[A-Z]/.test(letra) && !NAO_PORTAIS.has(letra)) {
+    if (letra !== estado.ultimaLetraPortal) {
+      estado.ultimaLetraPortal = letra;
+
+      // Se estamos em mapa_<letra> e a letra é a mesma → sair
+      if (estado.nomeMapa === `mapa_${letra}`) {
+        sairPortal();
+      } else {
+        entrarPortal(letra);
       }
-    } else {
-      estado.ultimaLetraPortal = '';
     }
+  } else {
+    estado.ultimaLetraPortal = '';
   }
 }
 
@@ -214,21 +302,18 @@ function desenhar() {
   ctx.fillRect(0, 0, W, H);
   if (!estado.carregado) return;
 
-  // ---- Câmera clampada às bordas do mapa ----
   const mapaW = (estado.mapa[0]?.length ?? 0) * TILE;
   const mapaH = estado.mapa.length * TILE;
 
   let camX = estado.personagem.x + TILE / 2 - W / 2;
   let camY = estado.personagem.y + TILE / 2 - H / 2;
 
-  // Se mapa for menor que a tela, centraliza o mapa (não o personagem)
   if (mapaW <= W) camX = (mapaW - W) / 2;
   else camX = Math.max(0, Math.min(camX, mapaW - W));
 
   if (mapaH <= H) camY = (mapaH - H) / 2;
   else camY = Math.max(0, Math.min(camY, mapaH - H));
 
-  // ---- Só desenha o que está visível ----
   const colIni = Math.max(0, Math.floor(camX / TILE) - 1);
   const colFim = Math.min(estado.mapa[0]?.length ?? 0, Math.ceil((camX + W) / TILE) + 1);
   const linIni = Math.max(0, Math.floor(camY / TILE) - 1);
@@ -253,13 +338,12 @@ function desenhar() {
     }
   }
 
-  // ---- Personagem ----
   const ppx = estado.personagem.x - camX;
   const ppy = estado.personagem.y - camY;
   ctx.fillStyle = '#3366ff';
   ctx.fillRect(ppx + 2, ppy + 2, TILE - 4, TILE - 4);
 
-  hud.textContent = `Mapa: ${estado.nomeMapa} | Pontos: ${estado.pontuacao}`;
+  hud.textContent = `${estado.nomeMapa} | Pontos: ${estado.pontuacao}`;
 }
 
 // ============================================================
@@ -307,8 +391,8 @@ document.querySelectorAll('#dpad button').forEach(btn => {
   btn.addEventListener('mouseleave',  desativar);
 });
 
-btnAcao.addEventListener('touchstart', e => { e.preventDefault(); /* reservado */ }, { passive: false });
-btnAcao.addEventListener('click',      e => { e.preventDefault(); /* reservado */ });
+btnAcao.addEventListener('touchstart', e => { e.preventDefault(); }, { passive: false });
+btnAcao.addEventListener('click',      e => { e.preventDefault(); });
 
 // ============================================================
 // Init
@@ -317,6 +401,11 @@ btnAcao.addEventListener('click',      e => { e.preventDefault(); /* reservado *
   redimensionarCanvas();
   try {
     await carregarMapa('mapa_principal');
+    const spawn = encontrarArroba();
+    if (spawn) {
+      estado.personagem.x = spawn.col * TILE;
+      estado.personagem.y = spawn.lin * TILE;
+    }
     loading.style.display = 'none';
     requestAnimationFrame(loop);
   } catch (erro) {
