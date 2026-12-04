@@ -1,5 +1,5 @@
 // ============================================================
-// Criaturas do Sertão — portais com anti-loop, sorteio e zoom
+// Criaturas do Sertão — perguntas + portais + spawn corrigido
 // ============================================================
 
 const TILE = 40;
@@ -32,15 +32,18 @@ const estado = {
   carregado: false,
   larguraView: 640,
   alturaView: 360,
-  escala: 1,                 // fator de zoom atual
+  escala: 1,
   emTransicao: false,
-  cooldownPortal: 0,         // ms — bloqueia re-disparo após troca
-  tileAnterior: null,        // { lin, col } do último frame
+  cooldownPortal: 0,
+  cooldownPergunta: 0,
+  tileAnterior: null,
   pilhaRetorno: [],
+  perguntaAberta: false,
+  respondidas: new Set(),   // letras já acertadas — não reperguntam
 };
 
 // ============================================================
-// Redimensionamento — sem travar proporção; zoom adaptativo
+// Redimensionamento
 // ============================================================
 function redimensionarCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -58,8 +61,6 @@ function redimensionarCanvas() {
   estado.larguraView = winW;
   estado.alturaView  = winH;
 
-  // Zoom: em retrato, aumenta pra não ficar "vazio".
-  // Base: ~12 tiles de largura visível. Paisagem: ~16 tiles.
   const ehRetrato = winH > winW;
   const tilesVisiveis = ehRetrato ? 9 : 16;
   estado.escala = Math.max(1, (winW / tilesVisiveis) / TILE);
@@ -82,12 +83,19 @@ async function carregarMapa(nome) {
 }
 
 // ============================================================
-// Descobre se existe mapa_<letra>.txt, mapa_<letra>2.txt, etc.
-// Devolve lista de nomes disponíveis (sem .txt).
+// Largura REAL do mapa (maior linha)
+// ============================================================
+function larguraMapa() {
+  let max = 0;
+  for (const linha of estado.mapa) if (linha.length > max) max = linha.length;
+  return max;
+}
+
+// ============================================================
+// Lista mapas disponíveis para uma letra (mapa_A, mapa_A2...)
 // ============================================================
 async function mapasDisponiveisParaLetra(letra) {
   const candidatos = [`mapa_${letra}`];
-  // Verifica até mapa_<letra>9
   for (let i = 2; i <= 9; i++) candidatos.push(`mapa_${letra}${i}`);
 
   const existentes = [];
@@ -101,7 +109,7 @@ async function mapasDisponiveisParaLetra(letra) {
 }
 
 // ============================================================
-// Encontra um @ (spawn inicial)
+// Spawn inicial (@)
 // ============================================================
 function encontrarArroba() {
   for (let lin = 0; lin < estado.mapa.length; lin++) {
@@ -116,15 +124,13 @@ function encontrarArroba() {
 }
 
 // ============================================================
-// Escolhe célula de spawn adjacente a um portal.
-// Regras:
-//  - Deve ser chão livre ('.', 'P', '@', ou qualquer minúscula)
-//  - Não pode ser portal (maiúscula) nem parede
-//  - Prefere a direção com MAIS células livres consecutivas
-//  - Se várias direções empatarem, escolhe aleatoriamente entre elas
+// Spawn adjacente a uma letra (portal)
+// - Aceita apenas chão puro ('.') e 'P' se preferir? Vou aceitar
+//   apenas '.' e 'P' — não aceita outra letra, parede ou pergunta
+// - Mede espaço livre consecutivo na direção
+// - Empate → sorteio
 // ============================================================
 function escolherSpawnAdjacente(letra) {
-  // Coleta todas as posições da letra
   const posicoes = [];
   for (let lin = 0; lin < estado.mapa.length; lin++) {
     for (let col = 0; col < estado.mapa[lin].length; col++) {
@@ -133,7 +139,6 @@ function escolherSpawnAdjacente(letra) {
   }
   if (posicoes.length === 0) return null;
 
-  // Se várias posições da mesma letra, escolhe a que tiver mais espaço
   let melhor = null, melhorScore = -1;
   for (const p of posicoes) {
     const dirs = [
@@ -145,34 +150,28 @@ function escolherSpawnAdjacente(letra) {
       if (nl < 0 || nl >= estado.mapa.length) continue;
       if (nc < 0 || nc >= estado.mapa[nl].length) continue;
       const bloco = estado.mapa[nl][nc];
-      const livre = bloco === '.' || bloco === 'P' || bloco === '@' || /[a-z]/.test(bloco);
-      if (!livre) continue;
+      // Só chão puro ou P
+      if (bloco !== '.' && bloco !== 'P') continue;
 
-      // Mede espaço livre consecutivo nessa direção (até 4 tiles)
       let espaco = 0;
       for (let k = 1; k <= 4; k++) {
         const ll = p.lin + d.dl * k, cc = p.col + d.dc * k;
         if (ll < 0 || ll >= estado.mapa.length) break;
         if (cc < 0 || cc >= estado.mapa[ll].length) break;
         const b = estado.mapa[ll][cc];
-        if (b === '#' || b === '*' || b === '§') break;
-        if (/[A-Z]/.test(b) && b !== 'P') break; // não atravessa outro portal
+        if (b !== '.' && b !== 'P') break;
         espaco++;
       }
       candidatos.push({ lin: nl, col: nc, espaco });
     }
     if (candidatos.length === 0) continue;
 
-    // Ordena por espaço decrescente
     candidatos.sort((a, b) => b.espaco - a.espaco);
-    const score = candidatos[0].espaco;
-
-    // Empate: sorteia entre os de mesmo score
-    const top = candidatos.filter(c => c.espaco === score);
+    const top = candidatos.filter(c => c.espaco === candidatos[0].espaco);
     const escolhido = top[Math.floor(Math.random() * top.length)];
 
-    if (score > melhorScore) {
-      melhorScore = score;
+    if (escolhido.espaco > melhorScore) {
+      melhorScore = escolhido.espaco;
       melhor = escolhido;
     }
   }
@@ -208,6 +207,9 @@ function tileAtual() {
 function ehPortal(letra) {
   return /[A-Z]/.test(letra) && !NAO_PORTAIS.has(letra);
 }
+function ehPergunta(letra) {
+  return /[a-z]/.test(letra);
+}
 
 // ============================================================
 // Transição visual
@@ -225,27 +227,22 @@ async function transicionar(fn) {
 }
 
 // ============================================================
-// Entrar em portal
+// Portais
 // ============================================================
 async function entrarPortal(letra) {
-  // Encontra mapas disponíveis para essa letra
   const opcoes = await mapasDisponiveisParaLetra(letra);
   if (opcoes.length === 0) {
     console.warn(`Portal ${letra}: nenhum mapa_${letra}*.txt encontrado`);
     return;
   }
-
-  // Sorteia entre os disponíveis
   const destino = opcoes[Math.floor(Math.random() * opcoes.length)];
 
-  // Salva retorno ANTES de carregar
   const retorno = {
     mapa: estado.nomeMapa,
     x: estado.personagem.x,
     y: estado.personagem.y,
   };
 
-  // Carrega destino para achar spawn (sem trocar ainda)
   const mapaAnterior = estado.mapa;
   const nomeAnterior = estado.nomeMapa;
 
@@ -258,11 +255,8 @@ async function entrarPortal(letra) {
       console.warn(`Portal ${letra}: mapa ${destino}.txt não tem '${letra}' com chão adjacente`);
       return;
     }
-
     estado.pilhaRetorno.push(retorno);
-
     await transicionar(async () => {
-      // personagem já está no mapa destino
       estado.personagem.x = spawn.col * TILE;
       estado.personagem.y = spawn.lin * TILE;
       estado.tileAnterior = { lin: spawn.lin, col: spawn.col };
@@ -274,13 +268,9 @@ async function entrarPortal(letra) {
   }
 }
 
-// ============================================================
-// Sair pelo mesmo portal — volta ao ponto exato de entrada
-// ============================================================
 async function sairPortal() {
   if (estado.pilhaRetorno.length === 0) return;
   const retorno = estado.pilhaRetorno.pop();
-
   await transicionar(async () => {
     await carregarMapa(retorno.mapa);
     estado.personagem.x = retorno.x;
@@ -291,10 +281,116 @@ async function sairPortal() {
 }
 
 // ============================================================
+// Carregar pergunta do txt
+// ============================================================
+async function carregarPergunta(letra) {
+  try {
+    const r = await fetch(`perguntas/${letra}.txt`);
+    if (!r.ok) return null;
+    const texto = await r.text();
+    const linhas = texto.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+    if (linhas.length < 6) return null;
+
+    const pergunta = linhas[0];
+    const alternativas = linhas.slice(1, 5);
+    const corretaTxt = linhas[5].toLowerCase().replace('correta:', '').trim();
+    const correta = parseInt(corretaTxt, 10);
+    if (isNaN(correta)) return null;
+    return { pergunta, alternativas, correta };
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
+
+// ============================================================
+// Abre o overlay de pergunta
+// ============================================================
+async function abrirPergunta(letra) {
+  if (estado.perguntaAberta) return;
+  const dados = await carregarPergunta(letra);
+  if (!dados) {
+    console.warn(`Pergunta ${letra}.txt não encontrada ou mal formatada`);
+    return;
+  }
+  estado.perguntaAberta = true;
+
+  const overlay = document.getElementById('quiz');
+  overlay.innerHTML = '';
+
+  const card = document.createElement('div');
+  card.className = 'quiz-card';
+
+  const titulo = document.createElement('div');
+  titulo.className = 'quiz-titulo';
+  titulo.textContent = dados.pergunta;
+  card.appendChild(titulo);
+
+  const lista = document.createElement('div');
+  lista.className = 'quiz-alternativas';
+
+  const letras = ['A', 'B', 'C', 'D'];
+  dados.alternativas.forEach((alt, idx) => {
+    const btn = document.createElement('button');
+    btn.className = 'quiz-btn';
+    btn.innerHTML = `<span class="quiz-letra">${letras[idx]}</span> ${alt}`;
+    btn.addEventListener('click', () => responder(idx, dados.correta, letra, overlay, card));
+    lista.appendChild(btn);
+  });
+  card.appendChild(lista);
+  overlay.appendChild(card);
+  overlay.style.display = 'flex';
+}
+
+// ============================================================
+// Verifica resposta
+// ============================================================
+function responder(idx, correta, letra, overlay, card) {
+  const botoes = card.querySelectorAll('.quiz-btn');
+  botoes.forEach((b, i) => {
+    b.disabled = true;
+    if (i === correta) b.classList.add('correta');
+    if (i === idx && idx !== correta) b.classList.add('errada');
+  });
+
+  const feedback = document.createElement('div');
+  feedback.className = 'quiz-feedback';
+  feedback.textContent = (idx === correta) ? '✓ Correto!' : '✗ Tente novamente em outra visita';
+  card.appendChild(feedback);
+
+  setTimeout(() => {
+    overlay.style.display = 'none';
+    estado.perguntaAberta = false;
+    estado.cooldownPergunta = performance.now() + 800;
+
+    if (idx === correta) {
+      estado.respondidas.add(letra);
+      // Remove a letra do mapa
+      for (let lin = 0; lin < estado.mapa.length; lin++) {
+        for (let col = 0; col < estado.mapa[lin].length; col++) {
+          if (estado.mapa[lin][col] === letra) {
+            estado.mapa[lin][col] = '.';
+            // Remove barreiras '*' adjacentes (cima, baixo, esq, dir)
+            const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+            for (const [dl, dc] of dirs) {
+              const nl = lin + dl, nc = col + dc;
+              if (nl < 0 || nl >= estado.mapa.length) continue;
+              if (nc < 0 || nc >= estado.mapa[nl].length) continue;
+              if (estado.mapa[nl][nc] === '*') estado.mapa[nl][nc] = '.';
+            }
+          }
+        }
+      }
+      estado.pontuacao += 1;
+    }
+  }, 1200);
+}
+
+// ============================================================
 // Update
 // ============================================================
 function atualizar() {
-  if (!estado.carregado || estado.emTransicao) return;
+  if (!estado.carregado || estado.emTransicao || estado.perguntaAberta) return;
 
   let dx = 0, dy = 0;
   if (estado.teclas.left)  dx -= VELOCIDADE;
@@ -311,25 +407,32 @@ function atualizar() {
     if (!colideComParede(estado.personagem.x, ny)) estado.personagem.y = ny;
   }
 
-  // ---------- Portal só dispara ao ENTRAR na célula ----------
-  if (performance.now() < estado.cooldownPortal) return;
-
+  // ---------- Gatilhos ao ENTRAR em célula ----------
   const { lin, col } = tileAtual();
   if (lin < 0 || lin >= estado.mapa.length) return;
   if (col < 0 || col >= estado.mapa[lin].length) return;
 
   const letra = estado.mapa[lin][col];
-
   const mudouDeTile = !estado.tileAnterior
     || estado.tileAnterior.lin !== lin
     || estado.tileAnterior.col !== col;
 
-  if (mudouDeTile && ehPortal(letra)) {
+  const agora = performance.now();
+
+  // Portal
+  if (mudouDeTile && ehPortal(letra) && agora >= estado.cooldownPortal) {
     if (estado.nomeMapa.startsWith(`mapa_${letra}`)) {
       sairPortal();
     } else {
       entrarPortal(letra);
     }
+  }
+
+  // Pergunta (minúscula) — só abre se ainda não respondida e cooldown ok
+  if (mudouDeTile && ehPergunta(letra)
+      && !estado.respondidas.has(letra)
+      && agora >= estado.cooldownPergunta) {
+    abrirPergunta(letra);
   }
 
   estado.tileAnterior = { lin, col };
@@ -347,7 +450,7 @@ function desenhar() {
   ctx.fillRect(0, 0, W, H);
   if (!estado.carregado) return;
 
-  const mapaW = (estado.mapa[0]?.length ?? 0) * TILE * s;
+  const mapaW = larguraMapa() * TILE * s;
   const mapaH = estado.mapa.length * TILE * s;
 
   let camX = estado.personagem.x * s + (TILE * s) / 2 - W / 2;
@@ -361,7 +464,7 @@ function desenhar() {
 
   const ts = TILE * s;
   const colIni = Math.max(0, Math.floor(camX / ts) - 1);
-  const colFim = Math.min(estado.mapa[0]?.length ?? 0, Math.ceil((camX + W) / ts) + 1);
+  const colFim = Math.min(larguraMapa(), Math.ceil((camX + W) / ts) + 1);
   const linIni = Math.max(0, Math.floor(camY / ts) - 1);
   const linFim = Math.min(estado.mapa.length, Math.ceil((camY + H) / ts) + 1);
 
@@ -384,7 +487,6 @@ function desenhar() {
     }
   }
 
-  // Personagem
   const ppx = estado.personagem.x * s - camX;
   const ppy = estado.personagem.y * s - camY;
   ctx.fillStyle = '#3366ff';
@@ -415,6 +517,7 @@ const mapaTeclas = {
   W: 'up', S: 'down', A: 'left', D: 'right',
 };
 window.addEventListener('keydown', e => {
+  if (estado.perguntaAberta) return;
   const dir = mapaTeclas[e.key];
   if (dir) { estado.teclas[dir] = true; e.preventDefault(); }
 });
@@ -425,7 +528,7 @@ window.addEventListener('keyup', e => {
 
 document.querySelectorAll('#dpad button').forEach(btn => {
   const dir = btn.dataset.dir;
-  const ativar    = e => { e.preventDefault(); estado.teclas[dir] = true; };
+  const ativar    = e => { e.preventDefault(); if (!estado.perguntaAberta) estado.teclas[dir] = true; };
   const desativar = e => { e.preventDefault(); estado.teclas[dir] = false; };
   btn.addEventListener('touchstart',  ativar,     { passive: false });
   btn.addEventListener('touchend',    desativar,  { passive: false });
