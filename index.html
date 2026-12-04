@@ -210,6 +210,21 @@ canvas {
     <div id="loading">Carregando mapa…</div>
   </div>
   <div id="quiz" style="display:none;"></div>
+
+/* Mini-quiz — usa o mesmo overlay, mas com marca visual diferente */
+.quiz-card.mini {
+  border-top: 6px solid #ff8c00;
+}
+
+.quiz-card.mini .quiz-titulo::before {
+  content: "⚡ MINI-QUIZ ";
+  font-size: 11px;
+  color: #ff8c00;
+  font-weight: bold;
+  letter-spacing: 1px;
+  display: block;
+  margin-bottom: 6px;
+}
   <script src="js/main.js"></script>
 </body>
 </html>
