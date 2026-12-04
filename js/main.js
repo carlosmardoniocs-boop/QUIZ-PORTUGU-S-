@@ -1,10 +1,9 @@
 // ============================================================
-// Criaturas do Sertão — portais com retorno, spawn correto
+// Criaturas do Sertão — portais com anti-loop, sorteio e zoom
 // ============================================================
 
 const TILE = 40;
 const VELOCIDADE = 4;
-const PROPORCAO = 16 / 9;
 
 const CORES = {
   '#': '#555555',
@@ -22,7 +21,6 @@ const loading = document.getElementById('loading');
 const fade    = document.getElementById('fade');
 const btnAcao = document.getElementById('btn-acao');
 
-// Letras que NÃO são portais (T = teleporte final, U–Z = NPCs)
 const NAO_PORTAIS = new Set(['P', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']);
 
 const estado = {
@@ -34,38 +32,43 @@ const estado = {
   carregado: false,
   larguraView: 640,
   alturaView: 360,
+  escala: 1,                 // fator de zoom atual
   emTransicao: false,
-  ultimaLetraPortal: '',
-  pilhaRetorno: [],   // [{ mapa, x, y }] — para voltar ao ponto exato
+  cooldownPortal: 0,         // ms — bloqueia re-disparo após troca
+  tileAnterior: null,        // { lin, col } do último frame
+  pilhaRetorno: [],
 };
 
 // ============================================================
-// Redimensionamento — proporção 16:9 travada
+// Redimensionamento — sem travar proporção; zoom adaptativo
 // ============================================================
 function redimensionarCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const winW = window.innerWidth;
   const winH = window.innerHeight;
 
-  let w = winW, h = winW / PROPORCAO;
-  if (h > winH) { h = winH; w = winH * PROPORCAO; }
-
-  canvas.style.width  = w + 'px';
-  canvas.style.height = h + 'px';
-  canvas.width  = Math.floor(w * dpr);
-  canvas.height = Math.floor(h * dpr);
+  canvas.style.width  = winW + 'px';
+  canvas.style.height = winH + 'px';
+  canvas.width  = Math.floor(winW * dpr);
+  canvas.height = Math.floor(winH * dpr);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
 
-  estado.larguraView = w;
-  estado.alturaView  = h;
+  estado.larguraView = winW;
+  estado.alturaView  = winH;
+
+  // Zoom: em retrato, aumenta pra não ficar "vazio".
+  // Base: ~12 tiles de largura visível. Paisagem: ~16 tiles.
+  const ehRetrato = winH > winW;
+  const tilesVisiveis = ehRetrato ? 9 : 16;
+  estado.escala = Math.max(1, (winW / tilesVisiveis) / TILE);
 }
 window.addEventListener('resize', redimensionarCanvas);
 window.addEventListener('orientationchange', () => setTimeout(redimensionarCanvas, 150));
 
 // ============================================================
-// Carregar mapa — sem mover o personagem ainda
+// Carregar mapa
 // ============================================================
 async function carregarMapa(nome) {
   const url = `mapas/${nome}.txt`;
@@ -79,7 +82,26 @@ async function carregarMapa(nome) {
 }
 
 // ============================================================
-// Encontra o @ (spawn global). Só usado no primeiro carregamento.
+// Descobre se existe mapa_<letra>.txt, mapa_<letra>2.txt, etc.
+// Devolve lista de nomes disponíveis (sem .txt).
+// ============================================================
+async function mapasDisponiveisParaLetra(letra) {
+  const candidatos = [`mapa_${letra}`];
+  // Verifica até mapa_<letra>9
+  for (let i = 2; i <= 9; i++) candidatos.push(`mapa_${letra}${i}`);
+
+  const existentes = [];
+  for (const c of candidatos) {
+    try {
+      const r = await fetch(`mapas/${c}.txt`, { method: 'HEAD' });
+      if (r.ok) existentes.push(c);
+    } catch { /* ignora */ }
+  }
+  return existentes;
+}
+
+// ============================================================
+// Encontra um @ (spawn inicial)
 // ============================================================
 function encontrarArroba() {
   for (let lin = 0; lin < estado.mapa.length; lin++) {
@@ -94,40 +116,67 @@ function encontrarArroba() {
 }
 
 // ============================================================
-// Encontra a letra do portal e devolve a posição onde o
-// personagem deve nascer — uma célula ANTES do portal,
-// olhando "para dentro" do mapa (não colado na borda).
+// Escolhe célula de spawn adjacente a um portal.
+// Regras:
+//  - Deve ser chão livre ('.', 'P', '@', ou qualquer minúscula)
+//  - Não pode ser portal (maiúscula) nem parede
+//  - Prefere a direção com MAIS células livres consecutivas
+//  - Se várias direções empatarem, escolhe aleatoriamente entre elas
 // ============================================================
-function posicaoSpawnPortal(letra) {
-  // Encontra todas as ocorrências da letra
+function escolherSpawnAdjacente(letra) {
+  // Coleta todas as posições da letra
+  const posicoes = [];
   for (let lin = 0; lin < estado.mapa.length; lin++) {
     for (let col = 0; col < estado.mapa[lin].length; col++) {
-      if (estado.mapa[lin][col] === letra) {
-        // Tenta spawn em cada direção; prioriza a direção onde há
-        // mais espaço livre adjacente (pra ver o mapa, não a borda).
-        const direcoes = [
-          { dl: -1, dc: 0 },  // acima
-          { dl: 1,  dc: 0 },  // abaixo
-          { dl: 0,  dc: -1 }, // esquerda
-          { dl: 0,  dc: 1 },  // direita
-        ];
-        for (const d of direcoes) {
-          const nl = lin + d.dl;
-          const nc = col + d.dc;
-          if (nl < 0 || nl >= estado.mapa.length) continue;
-          if (nc < 0 || nc >= estado.mapa[nl].length) continue;
-          const bloco = estado.mapa[nl][nc];
-          // Só aceita chão livre
-          if (bloco === '.' || bloco === 'P' || bloco === '@') {
-            return { lin: nl, col: nc };
-          }
-        }
-        // Fallback: nasce em cima da letra mesmo
-        return { lin, col };
-      }
+      if (estado.mapa[lin][col] === letra) posicoes.push({ lin, col });
     }
   }
-  return null;
+  if (posicoes.length === 0) return null;
+
+  // Se várias posições da mesma letra, escolhe a que tiver mais espaço
+  let melhor = null, melhorScore = -1;
+  for (const p of posicoes) {
+    const dirs = [
+      { dl: -1, dc: 0 }, { dl: 1, dc: 0 }, { dl: 0, dc: -1 }, { dl: 0, dc: 1 },
+    ];
+    const candidatos = [];
+    for (const d of dirs) {
+      const nl = p.lin + d.dl, nc = p.col + d.dc;
+      if (nl < 0 || nl >= estado.mapa.length) continue;
+      if (nc < 0 || nc >= estado.mapa[nl].length) continue;
+      const bloco = estado.mapa[nl][nc];
+      const livre = bloco === '.' || bloco === 'P' || bloco === '@' || /[a-z]/.test(bloco);
+      if (!livre) continue;
+
+      // Mede espaço livre consecutivo nessa direção (até 4 tiles)
+      let espaco = 0;
+      for (let k = 1; k <= 4; k++) {
+        const ll = p.lin + d.dl * k, cc = p.col + d.dc * k;
+        if (ll < 0 || ll >= estado.mapa.length) break;
+        if (cc < 0 || cc >= estado.mapa[ll].length) break;
+        const b = estado.mapa[ll][cc];
+        if (b === '#' || b === '*' || b === '§') break;
+        if (/[A-Z]/.test(b) && b !== 'P') break; // não atravessa outro portal
+        espaco++;
+      }
+      candidatos.push({ lin: nl, col: nc, espaco });
+    }
+    if (candidatos.length === 0) continue;
+
+    // Ordena por espaço decrescente
+    candidatos.sort((a, b) => b.espaco - a.espaco);
+    const score = candidatos[0].espaco;
+
+    // Empate: sorteia entre os de mesmo score
+    const top = candidatos.filter(c => c.espaco === score);
+    const escolhido = top[Math.floor(Math.random() * top.length)];
+
+    if (score > melhorScore) {
+      melhorScore = score;
+      melhor = escolhido;
+    }
+  }
+  return melhor;
 }
 
 // ============================================================
@@ -135,10 +184,8 @@ function posicaoSpawnPortal(letra) {
 // ============================================================
 function colideComParede(px, py) {
   const cantos = [
-    [px, py],
-    [px + TILE - 1, py],
-    [px, py + TILE - 1],
-    [px + TILE - 1, py + TILE - 1],
+    [px, py], [px + TILE - 1, py],
+    [px, py + TILE - 1], [px + TILE - 1, py + TILE - 1],
   ];
   for (const [cx, cy] of cantos) {
     const col = Math.floor(cx / TILE);
@@ -158,71 +205,68 @@ function tileAtual() {
   };
 }
 
-// ============================================================
-// Transição de mapa
-// ============================================================
-async function trocarMapa(nomeDestino, posSpawn) {
-  if (estado.emTransicao) return;
-  estado.emTransicao = true;
-
-  fade.classList.add('ativo');
-  await new Promise(r => setTimeout(r, 380));
-
-  try {
-    await carregarMapa(nomeDestino);
-
-    if (posSpawn) {
-      estado.personagem.x = posSpawn.col * TILE;
-      estado.personagem.y = posSpawn.lin * TILE;
-    }
-
-    // Evita que o portal de destino dispare no mesmo frame
-    const { lin, col } = tileAtual();
-    const letraNoDestino = estado.mapa[lin]?.[col];
-    estado.ultimaLetraPortal = (letraNoDestino && /[A-Z]/.test(letraNoDestino))
-      ? letraNoDestino
-      : '';
-
-  } catch (e) {
-    console.error('Falha ao trocar mapa:', e);
-  }
-
-  await new Promise(r => setTimeout(r, 120));
-  fade.classList.remove('ativo');
-  estado.emTransicao = false;
+function ehPortal(letra) {
+  return /[A-Z]/.test(letra) && !NAO_PORTAIS.has(letra);
 }
 
 // ============================================================
-// Entrar em portal X
+// Transição visual
+// ============================================================
+async function transicionar(fn) {
+  if (estado.emTransicao) return;
+  estado.emTransicao = true;
+  fade.classList.add('ativo');
+  await new Promise(r => setTimeout(r, 350));
+  await fn();
+  await new Promise(r => setTimeout(r, 100));
+  fade.classList.remove('ativo');
+  estado.emTransicao = false;
+  estado.cooldownPortal = performance.now() + 500;
+}
+
+// ============================================================
+// Entrar em portal
 // ============================================================
 async function entrarPortal(letra) {
-  // 1) Salva a posição atual no mapa atual (ponto de retorno)
+  // Encontra mapas disponíveis para essa letra
+  const opcoes = await mapasDisponiveisParaLetra(letra);
+  if (opcoes.length === 0) {
+    console.warn(`Portal ${letra}: nenhum mapa_${letra}*.txt encontrado`);
+    return;
+  }
+
+  // Sorteia entre os disponíveis
+  const destino = opcoes[Math.floor(Math.random() * opcoes.length)];
+
+  // Salva retorno ANTES de carregar
   const retorno = {
     mapa: estado.nomeMapa,
     x: estado.personagem.x,
     y: estado.personagem.y,
   };
 
-  const destino = `mapa_${letra}`;
-
-  // 2) Carrega o mapa destino "offline" pra descobrir o spawn
-  //    (sem trocar o estado ainda — senão perdemos o retorno)
+  // Carrega destino para achar spawn (sem trocar ainda)
   const mapaAnterior = estado.mapa;
   const nomeAnterior = estado.nomeMapa;
 
   try {
     await carregarMapa(destino);
-    const spawn = posicaoSpawnPortal(letra);
-
-    if (spawn) {
-      estado.pilhaRetorno.push(retorno);
-      await trocarMapa(destino, spawn);
-    } else {
-      // Não achou a letra no mapa destino → desfaz
+    const spawn = escolherSpawnAdjacente(letra);
+    if (!spawn) {
       estado.mapa = mapaAnterior;
       estado.nomeMapa = nomeAnterior;
-      console.warn(`Portal ${letra}: mapa ${destino}.txt não tem a letra ${letra}`);
+      console.warn(`Portal ${letra}: mapa ${destino}.txt não tem '${letra}' com chão adjacente`);
+      return;
     }
+
+    estado.pilhaRetorno.push(retorno);
+
+    await transicionar(async () => {
+      // personagem já está no mapa destino
+      estado.personagem.x = spawn.col * TILE;
+      estado.personagem.y = spawn.lin * TILE;
+      estado.tileAnterior = { lin: spawn.lin, col: spawn.col };
+    });
   } catch (e) {
     estado.mapa = mapaAnterior;
     estado.nomeMapa = nomeAnterior;
@@ -231,20 +275,19 @@ async function entrarPortal(letra) {
 }
 
 // ============================================================
-// Sair do portal — volta para o ponto exato de onde entrou
+// Sair pelo mesmo portal — volta ao ponto exato de entrada
 // ============================================================
 async function sairPortal() {
   if (estado.pilhaRetorno.length === 0) return;
-
   const retorno = estado.pilhaRetorno.pop();
-  await trocarMapa(retorno.mapa, {
-    col: Math.floor(retorno.x / TILE),
-    lin: Math.floor(retorno.y / TILE),
-  });
 
-  // Reposiciona em pixels (trocarMapa só recebe tile inteiro)
-  estado.personagem.x = retorno.x;
-  estado.personagem.y = retorno.y;
+  await transicionar(async () => {
+    await carregarMapa(retorno.mapa);
+    estado.personagem.x = retorno.x;
+    estado.personagem.y = retorno.y;
+    const t = tileAtual();
+    estado.tileAnterior = { lin: t.lin, col: t.col };
+  });
 }
 
 // ============================================================
@@ -268,27 +311,28 @@ function atualizar() {
     if (!colideComParede(estado.personagem.x, ny)) estado.personagem.y = ny;
   }
 
-  // ---------- Portais ----------
+  // ---------- Portal só dispara ao ENTRAR na célula ----------
+  if (performance.now() < estado.cooldownPortal) return;
+
   const { lin, col } = tileAtual();
   if (lin < 0 || lin >= estado.mapa.length) return;
   if (col < 0 || col >= estado.mapa[lin].length) return;
 
   const letra = estado.mapa[lin][col];
 
-  if (/[A-Z]/.test(letra) && !NAO_PORTAIS.has(letra)) {
-    if (letra !== estado.ultimaLetraPortal) {
-      estado.ultimaLetraPortal = letra;
+  const mudouDeTile = !estado.tileAnterior
+    || estado.tileAnterior.lin !== lin
+    || estado.tileAnterior.col !== col;
 
-      // Se estamos em mapa_<letra> e a letra é a mesma → sair
-      if (estado.nomeMapa === `mapa_${letra}`) {
-        sairPortal();
-      } else {
-        entrarPortal(letra);
-      }
+  if (mudouDeTile && ehPortal(letra)) {
+    if (estado.nomeMapa.startsWith(`mapa_${letra}`)) {
+      sairPortal();
+    } else {
+      entrarPortal(letra);
     }
-  } else {
-    estado.ultimaLetraPortal = '';
   }
+
+  estado.tileAnterior = { lin, col };
 }
 
 // ============================================================
@@ -297,16 +341,17 @@ function atualizar() {
 function desenhar() {
   const W = estado.larguraView;
   const H = estado.alturaView;
+  const s = estado.escala;
 
   ctx.fillStyle = '#2d5a2d';
   ctx.fillRect(0, 0, W, H);
   if (!estado.carregado) return;
 
-  const mapaW = (estado.mapa[0]?.length ?? 0) * TILE;
-  const mapaH = estado.mapa.length * TILE;
+  const mapaW = (estado.mapa[0]?.length ?? 0) * TILE * s;
+  const mapaH = estado.mapa.length * TILE * s;
 
-  let camX = estado.personagem.x + TILE / 2 - W / 2;
-  let camY = estado.personagem.y + TILE / 2 - H / 2;
+  let camX = estado.personagem.x * s + (TILE * s) / 2 - W / 2;
+  let camY = estado.personagem.y * s + (TILE * s) / 2 - H / 2;
 
   if (mapaW <= W) camX = (mapaW - W) / 2;
   else camX = Math.max(0, Math.min(camX, mapaW - W));
@@ -314,17 +359,18 @@ function desenhar() {
   if (mapaH <= H) camY = (mapaH - H) / 2;
   else camY = Math.max(0, Math.min(camY, mapaH - H));
 
-  const colIni = Math.max(0, Math.floor(camX / TILE) - 1);
-  const colFim = Math.min(estado.mapa[0]?.length ?? 0, Math.ceil((camX + W) / TILE) + 1);
-  const linIni = Math.max(0, Math.floor(camY / TILE) - 1);
-  const linFim = Math.min(estado.mapa.length, Math.ceil((camY + H) / TILE) + 1);
+  const ts = TILE * s;
+  const colIni = Math.max(0, Math.floor(camX / ts) - 1);
+  const colFim = Math.min(estado.mapa[0]?.length ?? 0, Math.ceil((camX + W) / ts) + 1);
+  const linIni = Math.max(0, Math.floor(camY / ts) - 1);
+  const linFim = Math.min(estado.mapa.length, Math.ceil((camY + H) / ts) + 1);
 
   for (let lin = linIni; lin < linFim; lin++) {
     for (let col = colIni; col < colFim; col++) {
       if (col >= estado.mapa[lin].length) continue;
       const bloco = estado.mapa[lin][col];
-      const px = col * TILE - camX;
-      const py = lin * TILE - camY;
+      const px = col * ts - camX;
+      const py = lin * ts - camY;
 
       let cor = null;
       if (CORES[bloco]) cor = CORES[bloco];
@@ -333,15 +379,16 @@ function desenhar() {
 
       if (cor) {
         ctx.fillStyle = cor;
-        ctx.fillRect(px, py, TILE, TILE);
+        ctx.fillRect(px, py, ts, ts);
       }
     }
   }
 
-  const ppx = estado.personagem.x - camX;
-  const ppy = estado.personagem.y - camY;
+  // Personagem
+  const ppx = estado.personagem.x * s - camX;
+  const ppy = estado.personagem.y * s - camY;
   ctx.fillStyle = '#3366ff';
-  ctx.fillRect(ppx + 2, ppy + 2, TILE - 4, TILE - 4);
+  ctx.fillRect(ppx + 2, ppy + 2, ts - 4, ts - 4);
 
   hud.textContent = `${estado.nomeMapa} | Pontos: ${estado.pontuacao}`;
 }
@@ -360,7 +407,7 @@ function loop(tempo) {
 }
 
 // ============================================================
-// Teclado
+// Entradas
 // ============================================================
 const mapaTeclas = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
@@ -376,9 +423,6 @@ window.addEventListener('keyup', e => {
   if (dir) { estado.teclas[dir] = false; e.preventDefault(); }
 });
 
-// ============================================================
-// D-pad touch
-// ============================================================
 document.querySelectorAll('#dpad button').forEach(btn => {
   const dir = btn.dataset.dir;
   const ativar    = e => { e.preventDefault(); estado.teclas[dir] = true; };
@@ -405,6 +449,7 @@ btnAcao.addEventListener('click',      e => { e.preventDefault(); });
     if (spawn) {
       estado.personagem.x = spawn.col * TILE;
       estado.personagem.y = spawn.lin * TILE;
+      estado.tileAnterior = { lin: spawn.lin, col: spawn.col };
     }
     loading.style.display = 'none';
     requestAnimationFrame(loop);
