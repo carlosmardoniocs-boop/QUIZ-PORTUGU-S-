@@ -2,69 +2,127 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Criaturas do Sertão</title>
   <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
     html, body {
       margin: 0;
       padding: 0;
-      background: #222;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      min-height: 100vh;
-      font-family: sans-serif;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111;
+      font-family: system-ui, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+
+    #game-container {
+      position: fixed;
+      inset: 0;
       overflow: hidden;
     }
-    #game-container {
-      position: relative;
-      width: 100vw;
-      max-width: 640px;
-      aspect-ratio: 16 / 9;
-    }
+
     canvas {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       display: block;
       image-rendering: pixelated;
+      image-rendering: crisp-edges;
       background: #2d5a2d;
     }
+
+    /* ---------- HUD ---------- */
     #hud {
       position: absolute;
-      top: 8px;
-      left: 8px;
+      top: calc(8px + env(safe-area-inset-top));
+      left: calc(8px + env(safe-area-inset-left));
       color: #fff;
       font-size: 14px;
+      font-weight: bold;
+      padding: 6px 10px;
+      background: rgba(0,0,0,0.55);
+      border-radius: 6px;
       text-shadow: 1px 1px 2px #000;
       pointer-events: none;
+      z-index: 10;
     }
+
+    /* ---------- Controles em tela ---------- */
+    #controles {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+    }
+
     #dpad {
       position: absolute;
-      bottom: 10px;
-      left: 50%;
-      transform: translateX(-50%);
+      left: calc(16px + env(safe-area-inset-left));
+      bottom: calc(16px + env(safe-area-inset-bottom));
       display: grid;
-      grid-template-columns: repeat(3, 50px);
-      grid-template-rows: repeat(2, 50px);
-      gap: 4px;
-      opacity: 0.75;
+      grid-template-columns: repeat(3, 56px);
+      grid-template-rows: repeat(2, 56px);
+      gap: 6px;
+      pointer-events: auto;
     }
-    #dpad button {
-      background: rgba(255,255,255,0.25);
-      border: 1px solid rgba(255,255,255,0.5);
-      border-radius: 8px;
+
+    #dpad button,
+    #btn-acao {
+      background: rgba(255,255,255,0.18);
+      border: 2px solid rgba(255,255,255,0.55);
+      border-radius: 12px;
       color: #fff;
-      font-size: 20px;
+      font-size: 22px;
+      font-weight: bold;
       cursor: pointer;
-      user-select: none;
-      -webkit-user-select: none;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       touch-action: manipulation;
+      transition: background 0.08s, transform 0.08s;
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
     }
-    #dpad button:active { background: rgba(255,255,255,0.5); }
+
+    #dpad button:active,
+    #btn-acao:active {
+      background: rgba(255,255,255,0.45);
+      transform: scale(0.94);
+    }
+
     .dpad-up    { grid-column: 2; grid-row: 1; }
     .dpad-left  { grid-column: 1; grid-row: 2; }
     .dpad-down  { grid-column: 2; grid-row: 2; }
     .dpad-right { grid-column: 3; grid-row: 2; }
+
+    #btn-acao {
+      position: absolute;
+      right: calc(16px + env(safe-area-inset-right));
+      bottom: calc(16px + env(safe-area-inset-bottom));
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      font-size: 13px;
+      letter-spacing: 0.5px;
+      pointer-events: auto;
+    }
+
+    /* Esconde controles em telas com mouse fino (desktop) — opcional */
+    @media (hover: hover) and (pointer: fine) {
+      #controles { opacity: 0.35; }
+      #controles:hover { opacity: 1; }
+    }
+
+    /* ---------- Loading ---------- */
     #loading {
       position: absolute;
       inset: 0;
@@ -72,21 +130,28 @@
       justify-content: center;
       align-items: center;
       color: #fff;
-      background: rgba(0,0,0,0.8);
+      background: rgba(0,0,0,0.85);
       font-size: 18px;
+      z-index: 30;
     }
   </style>
 </head>
 <body>
   <div id="game-container">
-    <canvas id="canvas" width="640" height="360"></canvas>
+    <canvas id="canvas"></canvas>
+
     <div id="hud">Pontos: 0</div>
-    <div id="dpad">
-      <button class="dpad-up"    data-dir="up">▲</button>
-      <button class="dpad-left"  data-dir="left">◀</button>
-      <button class="dpad-down"  data-dir="down">▼</button>
-      <button class="dpad-right" data-dir="right">▶</button>
+
+    <div id="controles">
+      <div id="dpad">
+        <button class="dpad-up"    data-dir="up"    aria-label="Cima">▲</button>
+        <button class="dpad-left"  data-dir="left"  aria-label="Esquerda">◀</button>
+        <button class="dpad-down"  data-dir="down"  aria-label="Baixo">▼</button>
+        <button class="dpad-right" data-dir="right" aria-label="Direita">▶</button>
+      </div>
+      <button id="btn-acao" aria-label="Ação">ENTER</button>
     </div>
+
     <div id="loading">Carregando mapa…</div>
   </div>
   <script src="js/main.js"></script>
