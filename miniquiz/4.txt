@@ -1,0 +1,6 @@
+Qual é a cor do amor?
+Azul
+Verde
+Vermelho
+Amarelo
+correta: 2
