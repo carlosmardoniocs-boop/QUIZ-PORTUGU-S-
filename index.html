@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Criaturas do Sertão</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #222;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      font-family: sans-serif;
+      overflow: hidden;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      max-width: 640px;
+      aspect-ratio: 16 / 9;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
+      background: #2d5a2d;
+    }
+    #hud {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      color: #fff;
+      font-size: 14px;
+      text-shadow: 1px 1px 2px #000;
+      pointer-events: none;
+    }
+    #dpad {
+      position: absolute;
+      bottom: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: grid;
+      grid-template-columns: repeat(3, 50px);
+      grid-template-rows: repeat(2, 50px);
+      gap: 4px;
+      opacity: 0.75;
+    }
+    #dpad button {
+      background: rgba(255,255,255,0.25);
+      border: 1px solid rgba(255,255,255,0.5);
+      border-radius: 8px;
+      color: #fff;
+      font-size: 20px;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+    #dpad button:active { background: rgba(255,255,255,0.5); }
+    .dpad-up    { grid-column: 2; grid-row: 1; }
+    .dpad-left  { grid-column: 1; grid-row: 2; }
+    .dpad-down  { grid-column: 2; grid-row: 2; }
+    .dpad-right { grid-column: 3; grid-row: 2; }
+    #loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      color: #fff;
+      background: rgba(0,0,0,0.8);
+      font-size: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="canvas" width="640" height="360"></canvas>
+    <div id="hud">Pontos: 0</div>
+    <div id="dpad">
+      <button class="dpad-up"    data-dir="up">▲</button>
+      <button class="dpad-left"  data-dir="left">◀</button>
+      <button class="dpad-down"  data-dir="down">▼</button>
+      <button class="dpad-right" data-dir="right">▶</button>
+    </div>
+    <div id="loading">Carregando mapa…</div>
+  </div>
+  <script src="js/main.js"></script>
+</body>
+</html>
