@@ -1,0 +1,6 @@
+Qual é a capital do Brasil?
+Brasília
+Rio de Janeiro
+São Paulo
+Belo Horizonte
+correta: 0
