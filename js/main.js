@@ -1,9 +1,11 @@
 // ============================================================
-// Criaturas do Sertão — perguntas + portais + spawn corrigido
+// Criaturas do Sertão — perguntas + portais + mini-quiz
 // ============================================================
 
 const TILE = 40;
 const VELOCIDADE = 4;
+const PASSOS_POR_MINQUIZ = 10;   // a cada N passos, chance de disparar
+const CHANCE_MINQUIZ = 0.005;    // 0.5% por bloco de passos
 
 const CORES = {
   '#': '#555555',
@@ -20,6 +22,7 @@ const hud     = document.getElementById('hud');
 const loading = document.getElementById('loading');
 const fade    = document.getElementById('fade');
 const btnAcao = document.getElementById('btn-acao');
+const quizDiv = document.getElementById('quiz');
 
 const NAO_PORTAIS = new Set(['P', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']);
 
@@ -39,7 +42,9 @@ const estado = {
   tileAnterior: null,
   pilhaRetorno: [],
   perguntaAberta: false,
-  respondidas: new Set(),   // letras já acertadas — não reperguntam
+  respondidas: new Set(),
+  passos: 0,                     // contador para mini-quiz
+  miniquizRespondidas: new Set(),
 };
 
 // ============================================================
@@ -82,9 +87,6 @@ async function carregarMapa(nome) {
   estado.carregado = true;
 }
 
-// ============================================================
-// Largura REAL do mapa (maior linha)
-// ============================================================
 function larguraMapa() {
   let max = 0;
   for (const linha of estado.mapa) if (linha.length > max) max = linha.length;
@@ -92,12 +94,11 @@ function larguraMapa() {
 }
 
 // ============================================================
-// Lista mapas disponíveis para uma letra (mapa_A, mapa_A2...)
+// Mapas disponíveis para uma letra
 // ============================================================
 async function mapasDisponiveisParaLetra(letra) {
   const candidatos = [`mapa_${letra}`];
   for (let i = 2; i <= 9; i++) candidatos.push(`mapa_${letra}${i}`);
-
   const existentes = [];
   for (const c of candidatos) {
     try {
@@ -109,7 +110,7 @@ async function mapasDisponiveisParaLetra(letra) {
 }
 
 // ============================================================
-// Spawn inicial (@)
+// Spawn inicial
 // ============================================================
 function encontrarArroba() {
   for (let lin = 0; lin < estado.mapa.length; lin++) {
@@ -123,13 +124,6 @@ function encontrarArroba() {
   return null;
 }
 
-// ============================================================
-// Spawn adjacente a uma letra (portal)
-// - Aceita apenas chão puro ('.') e 'P' se preferir? Vou aceitar
-//   apenas '.' e 'P' — não aceita outra letra, parede ou pergunta
-// - Mede espaço livre consecutivo na direção
-// - Empate → sorteio
-// ============================================================
 function escolherSpawnAdjacente(letra) {
   const posicoes = [];
   for (let lin = 0; lin < estado.mapa.length; lin++) {
@@ -150,7 +144,6 @@ function escolherSpawnAdjacente(letra) {
       if (nl < 0 || nl >= estado.mapa.length) continue;
       if (nc < 0 || nc >= estado.mapa[nl].length) continue;
       const bloco = estado.mapa[nl][nc];
-      // Só chão puro ou P
       if (bloco !== '.' && bloco !== 'P') continue;
 
       let espaco = 0;
@@ -169,7 +162,6 @@ function escolherSpawnAdjacente(letra) {
     candidatos.sort((a, b) => b.espaco - a.espaco);
     const top = candidatos.filter(c => c.espaco === candidatos[0].espaco);
     const escolhido = top[Math.floor(Math.random() * top.length)];
-
     if (escolhido.espaco > melhorScore) {
       melhorScore = escolhido.espaco;
       melhor = escolhido;
@@ -212,15 +204,29 @@ function ehPergunta(letra) {
 }
 
 // ============================================================
-// Transição visual
+// Transição visual (com proteção contra artefatos)
 // ============================================================
 async function transicionar(fn) {
   if (estado.emTransicao) return;
   estado.emTransicao = true;
+
+  // Trava teclas para o personagem não "andar" durante o fade
+  Object.keys(estado.teclas).forEach(k => estado.teclas[k] = false);
+
+  // Inicia fade IMEDIATAMENTE
   fade.classList.add('ativo');
-  await new Promise(r => setTimeout(r, 350));
+  const inicio = performance.now();
+
+  // Roda a troca de estado
   await fn();
+
+  // Garante fade mínimo visível (350ms) mesmo se o mapa já estava em cache
+  const decorrido = performance.now() - inicio;
+  const faltam = Math.max(0, 350 - decorrido);
+  if (faltam > 0) await new Promise(r => setTimeout(r, faltam));
+
   await new Promise(r => setTimeout(r, 100));
+
   fade.classList.remove('ativo');
   estado.emTransicao = false;
   estado.cooldownPortal = performance.now() + 500;
@@ -237,35 +243,30 @@ async function entrarPortal(letra) {
   }
   const destino = opcoes[Math.floor(Math.random() * opcoes.length)];
 
-  const retorno = {
-    mapa: estado.nomeMapa,
-    x: estado.personagem.x,
-    y: estado.personagem.y,
-  };
-
+  const retorno = { mapa: estado.nomeMapa, x: estado.personagem.x, y: estado.personagem.y };
   const mapaAnterior = estado.mapa;
   const nomeAnterior = estado.nomeMapa;
 
-  try {
-    await carregarMapa(destino);
-    const spawn = escolherSpawnAdjacente(letra);
-    if (!spawn) {
-      estado.mapa = mapaAnterior;
-      estado.nomeMapa = nomeAnterior;
-      console.warn(`Portal ${letra}: mapa ${destino}.txt não tem '${letra}' com chão adjacente`);
-      return;
-    }
-    estado.pilhaRetorno.push(retorno);
-    await transicionar(async () => {
+  await transicionar(async () => {
+    try {
+      await carregarMapa(destino);
+      const spawn = escolherSpawnAdjacente(letra);
+      if (!spawn) {
+        estado.mapa = mapaAnterior;
+        estado.nomeMapa = nomeAnterior;
+        console.warn(`Portal ${letra}: mapa ${destino}.txt sem '${letra}' com chão adjacente`);
+        return;
+      }
+      estado.pilhaRetorno.push(retorno);
       estado.personagem.x = spawn.col * TILE;
       estado.personagem.y = spawn.lin * TILE;
       estado.tileAnterior = { lin: spawn.lin, col: spawn.col };
-    });
-  } catch (e) {
-    estado.mapa = mapaAnterior;
-    estado.nomeMapa = nomeAnterior;
-    console.error(e);
-  }
+    } catch (e) {
+      estado.mapa = mapaAnterior;
+      estado.nomeMapa = nomeAnterior;
+      console.error(e);
+    }
+  });
 }
 
 async function sairPortal() {
@@ -281,7 +282,7 @@ async function sairPortal() {
 }
 
 // ============================================================
-// Carregar pergunta do txt
+// Carregar arquivo de pergunta/miniquiz
 // ============================================================
 async function carregarPergunta(letra) {
   try {
@@ -290,7 +291,6 @@ async function carregarPergunta(letra) {
     const texto = await r.text();
     const linhas = texto.split('\n').map(l => l.trim()).filter(l => l.length > 0);
     if (linhas.length < 6) return null;
-
     const pergunta = linhas[0];
     const alternativas = linhas.slice(1, 5);
     const corretaTxt = linhas[5].toLowerCase().replace('correta:', '').trim();
@@ -303,87 +303,149 @@ async function carregarPergunta(letra) {
   }
 }
 
-// ============================================================
-// Abre o overlay de pergunta
-// ============================================================
-async function abrirPergunta(letra) {
-  if (estado.perguntaAberta) return;
-  const dados = await carregarPergunta(letra);
-  if (!dados) {
-    console.warn(`Pergunta ${letra}.txt não encontrada ou mal formatada`);
-    return;
+async function carregarMiniQuiz(id) {
+  try {
+    const r = await fetch(`miniquiz/${id}.txt`);
+    if (!r.ok) return null;
+    const texto = await r.text();
+    const linhas = texto.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+    if (linhas.length < 6) return null;
+    const pergunta = linhas[0];
+    const alternativas = linhas.slice(1, 5);
+    const corretaTxt = linhas[5].toLowerCase().replace('correta:', '').trim();
+    const correta = parseInt(corretaTxt, 10);
+    if (isNaN(correta)) return null;
+    return { id, pergunta, alternativas, correta };
+  } catch (e) {
+    console.error(e);
+    return null;
   }
-  estado.perguntaAberta = true;
-
-  const overlay = document.getElementById('quiz');
-  overlay.innerHTML = '';
-
-  const card = document.createElement('div');
-  card.className = 'quiz-card';
-
-  const titulo = document.createElement('div');
-  titulo.className = 'quiz-titulo';
-  titulo.textContent = dados.pergunta;
-  card.appendChild(titulo);
-
-  const lista = document.createElement('div');
-  lista.className = 'quiz-alternativas';
-
-  const letras = ['A', 'B', 'C', 'D'];
-  dados.alternativas.forEach((alt, idx) => {
-    const btn = document.createElement('button');
-    btn.className = 'quiz-btn';
-    btn.innerHTML = `<span class="quiz-letra">${letras[idx]}</span> ${alt}`;
-    btn.addEventListener('click', () => responder(idx, dados.correta, letra, overlay, card));
-    lista.appendChild(btn);
-  });
-  card.appendChild(lista);
-  overlay.appendChild(card);
-  overlay.style.display = 'flex';
 }
 
 // ============================================================
-// Verifica resposta
+// IDs de mini-quiz disponíveis (1..N)
 // ============================================================
-function responder(idx, correta, letra, overlay, card) {
-  const botoes = card.querySelectorAll('.quiz-btn');
-  botoes.forEach((b, i) => {
-    b.disabled = true;
-    if (i === correta) b.classList.add('correta');
-    if (i === idx && idx !== correta) b.classList.add('errada');
+let listaMiniQuizCache = null;
+async function descobrirMiniQuiz() {
+  if (listaMiniQuizCache) return listaMiniQuizCache;
+  const ids = [];
+  for (let i = 1; i <= 50; i++) {
+    try {
+      const r = await fetch(`miniquiz/${i}.txt`, { method: 'HEAD' });
+      if (r.ok) ids.push(i);
+    } catch { /* ignora */ }
+  }
+  listaMiniQuizCache = ids;
+  return ids;
+}
+
+// ============================================================
+// Overlay de pergunta (reutilizado por pergunta fixa e mini-quiz)
+// ============================================================
+function montarOverlay(dados, ehMini, letraOuId) {
+  return new Promise(resolve => {
+    estado.perguntaAberta = true;
+    quizDiv.innerHTML = '';
+
+    const card = document.createElement('div');
+    card.className = 'quiz-card' + (ehMini ? ' mini' : '');
+
+    const titulo = document.createElement('div');
+    titulo.className = 'quiz-titulo';
+    titulo.textContent = dados.pergunta;
+    card.appendChild(titulo);
+
+    const lista = document.createElement('div');
+    lista.className = 'quiz-alternativas';
+
+    const letras = ['A', 'B', 'C', 'D'];
+    dados.alternativas.forEach((alt, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'quiz-btn';
+      btn.innerHTML = `<span class="quiz-letra">${letras[idx]}</span> ${alt}`;
+      btn.addEventListener('click', () => {
+        // Trava e mostra feedback
+        const botoes = card.querySelectorAll('.quiz-btn');
+        botoes.forEach((b, i) => {
+          b.disabled = true;
+          if (i === dados.correta) b.classList.add('correta');
+          if (i === idx && idx !== dados.correta) b.classList.add('errada');
+        });
+
+        const acertou = idx === dados.correta;
+        const fb = document.createElement('div');
+        fb.className = 'quiz-feedback';
+        fb.style.color = acertou ? '#1a7a1a' : '#a02020';
+        fb.textContent = acertou ? '✓ Correto!' : '✗ Incorreto';
+        card.appendChild(fb);
+
+        setTimeout(() => {
+          quizDiv.style.display = 'none';
+          estado.perguntaAberta = false;
+          estado.cooldownPergunta = performance.now() + 600;
+          resolve({ acertou, letraOuId, ehMini });
+        }, 1200);
+      });
+      lista.appendChild(btn);
+    });
+    card.appendChild(lista);
+    quizDiv.appendChild(card);
+    quizDiv.style.display = 'flex';
   });
+}
 
-  const feedback = document.createElement('div');
-  feedback.className = 'quiz-feedback';
-  feedback.textContent = (idx === correta) ? '✓ Correto!' : '✗ Tente novamente em outra visita';
-  card.appendChild(feedback);
+// ============================================================
+// Pergunta fixa (pisar em minúscula)
+// ============================================================
+async function abrirPergunta(letra) {
+  const dados = await carregarPergunta(letra);
+  if (!dados) {
+    console.warn(`Pergunta ${letra}.txt ausente ou inválida`);
+    return;
+  }
+  const { acertou } = await montarOverlay(dados, false, letra);
+  if (!acertou) return;
 
-  setTimeout(() => {
-    overlay.style.display = 'none';
-    estado.perguntaAberta = false;
-    estado.cooldownPergunta = performance.now() + 800;
+  estado.respondidas.add(letra);
 
-    if (idx === correta) {
-      estado.respondidas.add(letra);
-      // Remove a letra do mapa
-      for (let lin = 0; lin < estado.mapa.length; lin++) {
-        for (let col = 0; col < estado.mapa[lin].length; col++) {
-          if (estado.mapa[lin][col] === letra) {
-            estado.mapa[lin][col] = '.';
-            // Remove barreiras '*' adjacentes (cima, baixo, esq, dir)
-            const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
-            for (const [dl, dc] of dirs) {
-              const nl = lin + dl, nc = col + dc;
-              if (nl < 0 || nl >= estado.mapa.length) continue;
-              if (nc < 0 || nc >= estado.mapa[nl].length) continue;
-              if (estado.mapa[nl][nc] === '*') estado.mapa[nl][nc] = '.';
-            }
-          }
+  // Remove letra do mapa + barreiras '*' adjacentes
+  for (let lin = 0; lin < estado.mapa.length; lin++) {
+    for (let col = 0; col < estado.mapa[lin].length; col++) {
+      if (estado.mapa[lin][col] === letra) {
+        estado.mapa[lin][col] = '.';
+        const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+        for (const [dl, dc] of dirs) {
+          const nl = lin + dl, nc = col + dc;
+          if (nl < 0 || nl >= estado.mapa.length) continue;
+          if (nc < 0 || nc >= estado.mapa[nl].length) continue;
+          if (estado.mapa[nl][nc] === '*') estado.mapa[nl][nc] = '.';
         }
       }
-      estado.pontuacao += 1;
     }
-  }, 1200);
+  }
+  estado.pontuacao += 1;
+}
+
+// ============================================================
+// Mini-quiz aleatório
+// ============================================================
+async function dispararMiniQuiz() {
+  const ids = await descobrirMiniQuiz();
+  if (ids.length === 0) return;
+
+  // Prefere IDs ainda não respondidos; se todos já foram, aceita qualquer
+  const naoVistos = ids.filter(id => !estado.miniquizRespondidas.has(id));
+  const pool = naoVistos.length > 0 ? naoVistos : ids;
+  const id = pool[Math.floor(Math.random() * pool.length)];
+
+  const dados = await carregarMiniQuiz(id);
+  if (!dados) return;
+
+  const { acertou } = await montarOverlay(dados, true, id);
+  estado.miniquizRespondidas.add(id);
+
+  if (acertou) estado.pontuacao += 0.5;
+  else          estado.pontuacao -= 0.5;
 }
 
 // ============================================================
@@ -398,16 +460,35 @@ function atualizar() {
   if (estado.teclas.up)    dy -= VELOCIDADE;
   if (estado.teclas.down)  dy += VELOCIDADE;
 
+  let moveu = false;
   if (dx !== 0) {
     const nx = estado.personagem.x + dx;
-    if (!colideComParede(nx, estado.personagem.y)) estado.personagem.x = nx;
+    if (!colideComParede(nx, estado.personagem.y)) {
+      estado.personagem.x = nx;
+      moveu = true;
+    }
   }
   if (dy !== 0) {
     const ny = estado.personagem.y + dy;
-    if (!colideComParede(estado.personagem.x, ny)) estado.personagem.y = ny;
+    if (!colideComParede(estado.personagem.x, ny)) {
+      estado.personagem.y = ny;
+      moveu = true;
+    }
   }
 
-  // ---------- Gatilhos ao ENTRAR em célula ----------
+  // Conta passos para o mini-quiz
+  if (moveu) {
+    estado.passos++;
+    if (estado.passos >= PASSOS_POR_MINQUIZ) {
+      estado.passos = 0;
+      if (Math.random() < CHANCE_MINQUIZ * PASSOS_POR_MINQUIZ) {
+        dispararMiniQuiz();
+        return;
+      }
+    }
+  }
+
+  // ---------- Gatilhos de tile ----------
   const { lin, col } = tileAtual();
   if (lin < 0 || lin >= estado.mapa.length) return;
   if (col < 0 || col >= estado.mapa[lin].length) return;
@@ -419,16 +500,11 @@ function atualizar() {
 
   const agora = performance.now();
 
-  // Portal
   if (mudouDeTile && ehPortal(letra) && agora >= estado.cooldownPortal) {
-    if (estado.nomeMapa.startsWith(`mapa_${letra}`)) {
-      sairPortal();
-    } else {
-      entrarPortal(letra);
-    }
+    if (estado.nomeMapa.startsWith(`mapa_${letra}`)) sairPortal();
+    else entrarPortal(letra);
   }
 
-  // Pergunta (minúscula) — só abre se ainda não respondida e cooldown ok
   if (mudouDeTile && ehPergunta(letra)
       && !estado.respondidas.has(letra)
       && agora >= estado.cooldownPergunta) {
@@ -439,7 +515,7 @@ function atualizar() {
 }
 
 // ============================================================
-// Render
+// Render — evita desenhar durante fade (corrige artefatos)
 // ============================================================
 function desenhar() {
   const W = estado.larguraView;
@@ -448,7 +524,9 @@ function desenhar() {
 
   ctx.fillStyle = '#2d5a2d';
   ctx.fillRect(0, 0, W, H);
-  if (!estado.carregado) return;
+
+  // Durante o fade, NÃO desenha mapa nem personagem
+  if (!estado.carregado || estado.emTransicao) return;
 
   const mapaW = larguraMapa() * TILE * s;
   const mapaH = estado.mapa.length * TILE * s;
@@ -517,7 +595,7 @@ const mapaTeclas = {
   W: 'up', S: 'down', A: 'left', D: 'right',
 };
 window.addEventListener('keydown', e => {
-  if (estado.perguntaAberta) return;
+  if (estado.perguntaAberta || estado.emTransicao) return;
   const dir = mapaTeclas[e.key];
   if (dir) { estado.teclas[dir] = true; e.preventDefault(); }
 });
@@ -528,7 +606,7 @@ window.addEventListener('keyup', e => {
 
 document.querySelectorAll('#dpad button').forEach(btn => {
   const dir = btn.dataset.dir;
-  const ativar    = e => { e.preventDefault(); if (!estado.perguntaAberta) estado.teclas[dir] = true; };
+  const ativar    = e => { e.preventDefault(); if (!estado.perguntaAberta && !estado.emTransicao) estado.teclas[dir] = true; };
   const desativar = e => { e.preventDefault(); estado.teclas[dir] = false; };
   btn.addEventListener('touchstart',  ativar,     { passive: false });
   btn.addEventListener('touchend',    desativar,  { passive: false });
@@ -556,6 +634,9 @@ btnAcao.addEventListener('click',      e => { e.preventDefault(); });
     }
     loading.style.display = 'none';
     requestAnimationFrame(loop);
+
+    // Pré-carrega a lista de mini-quiz em background
+    descobrirMiniQuiz();
   } catch (erro) {
     loading.textContent = 'Erro: ' + erro.message;
     loading.style.color = '#ff6666';
