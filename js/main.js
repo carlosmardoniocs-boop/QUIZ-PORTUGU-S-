@@ -1,9 +1,10 @@
 // ============================================================
-// Criaturas do Sertão — loop principal responsivo
+// Criaturas do Sertão — layout correto + portais entre mapas
 // ============================================================
 
 const TILE = 40;
 const VELOCIDADE = 4;
+const PROPORCAO = 16 / 9;
 
 const CORES = {
   '#': '#555555',
@@ -14,41 +15,56 @@ const CORES = {
   '@': '#ffffff',
 };
 
-const canvas = document.getElementById('canvas');
-const ctx = canvas.getContext('2d');
-const hud = document.getElementById('hud');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
+const hud     = document.getElementById('hud');
 const loading = document.getElementById('loading');
+const fade    = document.getElementById('fade');
 const btnAcao = document.getElementById('btn-acao');
 
 // ---------- Estado ----------
 const estado = {
   mapa: [],
+  nomeMapa: 'mapa_principal',
   personagem: { x: 100, y: 100 },
   pontuacao: 0,
   teclas: { up: false, down: false, left: false, right: false },
   carregado: false,
   larguraView: 640,
   alturaView: 360,
+  emTransicao: false,
+  ultimaLetraPortal: '',   // evita re-disparar ao pisar no mesmo portal
 };
 
-// ---------- Ajuste de resolução ao viewport ----------
+// ============================================================
+// Redimensionamento — trava proporção 16:9
+// ============================================================
 function redimensionarCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  canvas.width  = Math.floor(w * dpr);
-  canvas.height = Math.floor(h * dpr);
+  const winW = window.innerWidth;
+  const winH = window.innerHeight;
+
+  // Ajusta canvas à maior caixa 16:9 que cabe na tela
+  let w = winW, h = winW / PROPORCAO;
+  if (h > winH) { h = winH; w = winH * PROPORCAO; }
+
   canvas.style.width  = w + 'px';
   canvas.style.height = h + 'px';
+  canvas.width  = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
+
   estado.larguraView = w;
   estado.alturaView  = h;
 }
 window.addEventListener('resize', redimensionarCanvas);
 window.addEventListener('orientationchange', () => setTimeout(redimensionarCanvas, 150));
 
-// ---------- Carregar mapa ----------
+// ============================================================
+// Carregar mapa
+// ============================================================
 async function carregarMapa(nome) {
   const url = `mapas/${nome}.txt`;
   const resposta = await fetch(url);
@@ -56,21 +72,43 @@ async function carregarMapa(nome) {
   const texto = await resposta.text();
   const linhas = texto.split('\n').map(l => l.replace(/\r$/, '')).filter(l => l.length > 0);
   estado.mapa = linhas.map(l => l.split(''));
+  estado.nomeMapa = nome;
 
+  // Spawn: procura @ ; se não achar, usa a letra do mapa (ex.: mapa_A → 'A')
+  let achouSpawn = false;
   for (let lin = 0; lin < estado.mapa.length; lin++) {
     for (let col = 0; col < estado.mapa[lin].length; col++) {
       if (estado.mapa[lin][col] === '@') {
         estado.personagem.x = col * TILE;
         estado.personagem.y = lin * TILE;
         estado.mapa[lin][col] = '.';
+        achouSpawn = true;
         break;
       }
     }
+    if (achouSpawn) break;
   }
+
+  // Se mapa começa com "mapa_X", reposiciona sobre o X correspondente
+  if (!achouSpawn && nome.startsWith('mapa_')) {
+    const letra = nome.replace('mapa_', '');
+    for (let lin = 0; lin < estado.mapa.length; lin++) {
+      for (let col = 0; col < estado.mapa[lin].length; col++) {
+        if (estado.mapa[lin][col] === letra) {
+          estado.personagem.x = col * TILE;
+          estado.personagem.y = lin * TILE;
+          break;
+        }
+      }
+    }
+  }
+
   estado.carregado = true;
 }
 
-// ---------- Colisão ----------
+// ============================================================
+// Colisão
+// ============================================================
 function colideComParede(px, py) {
   const cantos = [
     [px, py],
@@ -89,9 +127,45 @@ function colideComParede(px, py) {
   return false;
 }
 
-// ---------- Update ----------
+// ============================================================
+// Posição atual do personagem em coordenadas de tile
+// ============================================================
+function tileAtual() {
+  return {
+    col: Math.floor((estado.personagem.x + TILE / 2) / TILE),
+    lin: Math.floor((estado.personagem.y + TILE / 2) / TILE),
+  };
+}
+
+// ============================================================
+// Transição de mapa com fade
+// ============================================================
+async function trocarMapa(nomeDestino) {
+  if (estado.emTransicao) return;
+  estado.emTransicao = true;
+
+  fade.classList.add('ativo');
+  await new Promise(r => setTimeout(r, 380));
+
+  try {
+    await carregarMapa(nomeDestino);
+    // Se o mapa destino for mapa_X, procura a letra X pra spawnar perto dela
+    // (já tratado em carregarMapa)
+  } catch (e) {
+    console.error('Falha ao trocar mapa:', e);
+  }
+
+  await new Promise(r => setTimeout(r, 120));
+  fade.classList.remove('ativo');
+  estado.emTransicao = false;
+}
+
+// ============================================================
+// Update
+// ============================================================
 function atualizar() {
-  if (!estado.carregado) return;
+  if (!estado.carregado || estado.emTransicao) return;
+
   let dx = 0, dy = 0;
   if (estado.teclas.left)  dx -= VELOCIDADE;
   if (estado.teclas.right) dx += VELOCIDADE;
@@ -106,9 +180,32 @@ function atualizar() {
     const ny = estado.personagem.y + dy;
     if (!colideComParede(estado.personagem.x, ny)) estado.personagem.y = ny;
   }
+
+  // ---------- Portais ----------
+  const { lin, col } = tileAtual();
+  if (lin >= 0 && lin < estado.mapa.length && col >= 0 && col < estado.mapa[lin].length) {
+    const letra = estado.mapa[lin][col];
+    if (/[A-Z]/.test(letra) && letra !== 'P' && letra !== 'U' && letra !== 'V'
+        && letra !== 'W' && letra !== 'X' && letra !== 'Y' && letra !== 'Z'
+        && letra !== 'T') {
+      if (letra !== estado.ultimaLetraPortal) {
+        estado.ultimaLetraPortal = letra;
+        // Se estamos no mapa_principal, vai para mapa_<letra>.
+        // Se já estamos no mapa_<letra> e pisamos na MESMA letra, volta pro principal.
+        const destino = (estado.nomeMapa === `mapa_${letra}`)
+          ? 'mapa_principal'
+          : `mapa_${letra}`;
+        trocarMapa(destino);
+      }
+    } else {
+      estado.ultimaLetraPortal = '';
+    }
+  }
 }
 
-// ---------- Render ----------
+// ============================================================
+// Render
+// ============================================================
 function desenhar() {
   const W = estado.larguraView;
   const H = estado.alturaView;
@@ -117,10 +214,21 @@ function desenhar() {
   ctx.fillRect(0, 0, W, H);
   if (!estado.carregado) return;
 
-  const camX = estado.personagem.x + TILE / 2 - W / 2;
-  const camY = estado.personagem.y + TILE / 2 - H / 2;
+  // ---- Câmera clampada às bordas do mapa ----
+  const mapaW = (estado.mapa[0]?.length ?? 0) * TILE;
+  const mapaH = estado.mapa.length * TILE;
 
-  // Só desenha o que está visível (economiza no celular)
+  let camX = estado.personagem.x + TILE / 2 - W / 2;
+  let camY = estado.personagem.y + TILE / 2 - H / 2;
+
+  // Se mapa for menor que a tela, centraliza o mapa (não o personagem)
+  if (mapaW <= W) camX = (mapaW - W) / 2;
+  else camX = Math.max(0, Math.min(camX, mapaW - W));
+
+  if (mapaH <= H) camY = (mapaH - H) / 2;
+  else camY = Math.max(0, Math.min(camY, mapaH - H));
+
+  // ---- Só desenha o que está visível ----
   const colIni = Math.max(0, Math.floor(camX / TILE) - 1);
   const colFim = Math.min(estado.mapa[0]?.length ?? 0, Math.ceil((camX + W) / TILE) + 1);
   const linIni = Math.max(0, Math.floor(camY / TILE) - 1);
@@ -145,16 +253,18 @@ function desenhar() {
     }
   }
 
-  // Personagem
+  // ---- Personagem ----
   const ppx = estado.personagem.x - camX;
   const ppy = estado.personagem.y - camY;
   ctx.fillStyle = '#3366ff';
   ctx.fillRect(ppx + 2, ppy + 2, TILE - 4, TILE - 4);
 
-  hud.textContent = `Pontos: ${estado.pontuacao}`;
+  hud.textContent = `Mapa: ${estado.nomeMapa} | Pontos: ${estado.pontuacao}`;
 }
 
-// ---------- Loop ----------
+// ============================================================
+// Loop
+// ============================================================
 let ultimoTempo = 0;
 function loop(tempo) {
   if (tempo - ultimoTempo >= 16) {
@@ -165,7 +275,9 @@ function loop(tempo) {
   requestAnimationFrame(loop);
 }
 
-// ---------- Teclado ----------
+// ============================================================
+// Teclado
+// ============================================================
 const mapaTeclas = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   w: 'up', s: 'down', a: 'left', d: 'right',
@@ -180,7 +292,9 @@ window.addEventListener('keyup', e => {
   if (dir) { estado.teclas[dir] = false; e.preventDefault(); }
 });
 
-// ---------- D-pad touch ----------
+// ============================================================
+// D-pad touch
+// ============================================================
 document.querySelectorAll('#dpad button').forEach(btn => {
   const dir = btn.dataset.dir;
   const ativar    = e => { e.preventDefault(); estado.teclas[dir] = true; };
@@ -193,17 +307,12 @@ document.querySelectorAll('#dpad button').forEach(btn => {
   btn.addEventListener('mouseleave',  desativar);
 });
 
-// ---------- Botão de ação (ainda sem efeito — reservado p/ interagir) ----------
-btnAcao.addEventListener('touchstart', e => {
-  e.preventDefault();
-  // TODO: interagir com NPC / portal / pergunta
-}, { passive: false });
-btnAcao.addEventListener('click', e => {
-  e.preventDefault();
-  // TODO: interagir
-});
+btnAcao.addEventListener('touchstart', e => { e.preventDefault(); /* reservado */ }, { passive: false });
+btnAcao.addEventListener('click',      e => { e.preventDefault(); /* reservado */ });
 
-// ---------- Init ----------
+// ============================================================
+// Init
+// ============================================================
 (async function iniciar() {
   redimensionarCanvas();
   try {
